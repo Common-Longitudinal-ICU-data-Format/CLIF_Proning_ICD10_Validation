@@ -111,7 +111,7 @@ Patient is proned within 24 hours of initial qualifying blood gas (t_PROSEVA_fir
 Specify the start and end dates for the cohort
 ```{r Start Times and Whether Pediatric Patients Are Included}
 start_date <- as.POSIXct("2018-01-01", tz=site_time_zone)
-end_date <- as.POSIXct("2024-12-31", tz=site_time_zone)
+end_date <- as.POSIXct("2025-12-31", tz=site_time_zone)
 
 include_pediatric <- FALSE
 include_er_deaths <- TRUE
