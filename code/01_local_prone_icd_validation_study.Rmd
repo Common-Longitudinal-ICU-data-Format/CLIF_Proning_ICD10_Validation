@@ -849,41 +849,41 @@ proning_quarter <- joined_df |>
     values_to = "count"
   )
 
-# Mask Small Cells (n<10) Before Export - 0 Stays 0. CSV Gets the Masked String; Plotting Below
-# Keeps a Separate Capped Numeric Column so Bar Height Cannot Reveal the Exact Suppressed Value.
+# No Small-Cell Masking Here - Raw Counts Kept As-Is Per Request (Both in the CSV and the Plot Below)
+write_csv(proning_quarter, path_out_proning_quarter)
+
+# Case-Insensitive Label Match (tolower) So "any_proning_icd"/"proned" Resolve Correctly
+# Regardless of How proning_type Was Cased Upstream
 proning_quarter <- proning_quarter |>
   mutate(
-    count_label  = mask_small_n(count),
-    count_capped = cap_small_n(count)
+    proning_type_label = case_when(
+      tolower(proning_type) == "any_proning_icd" ~ "ICD Proning",
+      tolower(proning_type) == "proned" ~ "Flowsheet Proning",
+      TRUE ~ proning_type
+    )
   )
 
-# CSV Export Disabled Per Request - Plot Below Is Kept
-# write_csv(proning_quarter |> mutate(count = count_label) |> select(-count_label, -count_capped),
-#           path_out_proning_quarter)
-
-
-# Plot Disabled Per Request - Once Small Cells Are Suppressed/Capped, the Per-Quarter Bar Chart No
-# Longer Conveys Much Beyond the Masking Itself
-# plot_c <- ggplot(proning_quarter, aes(x = year_quarter, y = count_capped, fill = proning_type)) +
-#   geom_col(position = "dodge") +
-#   geom_text(
-#     data = proning_quarter |> filter(count > 0 & count < small_cell_threshold),
-#     aes(label = count_label),
-#     position = position_dodge(width = 0.9),
-#     vjust = -0.3,
-#     size = 3
-#   ) +
-#   scale_fill_manual(values = c("any_proning_icd" = "steelblue", "proned" = "darkorange")) +
-#   labs(
-#     title = "Proning Counts per Quarter",
-#     x = "Year-Quarter",
-#     y = "Number of Patients",
-#     fill = "Proning Type"
-#   ) +
-#   theme_minimal(base_size = 14) +
-#   theme(axis.text.x = element_text(angle = 45, hjust = 1))
-# plot_c
-# ggsave(path_out_proning_quarter_plot, plot = plot_c, width = 10, height = 6)
+# Grouped Bar Chart - Year-Quarter on the x-Axis, Bars Grouped Side-by-Side by proning_type,
+# Raw Count on the y-Axis (and as the Bar-Top Text Label)
+plot_c <- ggplot(proning_quarter, aes(x = year_quarter, y = count, fill = proning_type_label)) +
+  geom_col(position = "dodge") +
+  geom_text(
+    aes(label = count),
+    position = position_dodge(width = 0.9),
+    vjust = -0.3,
+    size = 3
+  ) +
+  scale_fill_manual(values = c("ICD Proning" = "steelblue", "Flowsheet Proning" = "darkorange")) +
+  labs(
+    title = "Proning Counts per Quarter",
+    x = "Year-Quarter",
+    y = "Number of Patients",
+    fill = "Proning Type"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+plot_c
+ggsave(path_out_proning_quarter_plot, plot = plot_c, width = 10, height = 6)
 
 
 ```
