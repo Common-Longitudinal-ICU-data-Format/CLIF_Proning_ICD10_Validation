@@ -1025,8 +1025,10 @@ set.seed(32284) #For Reproducibility
 n_patients <- length(unique(prone_incidence_cohort$patient_id))
 prone_incidence_cohort <- prone_incidence_cohort |>
   filter(cohort_eligible==1) |>
-  #Filter Out Those with t_enrollment in 2024
-  filter(year(t_enrollment)<2025) |>
+  #Filter Out Those with t_enrollment After the Cohort's Configured end_date (Keeps This in Sync
+  #with the Date Range Set in the 'Start Times and Whether Pediatric Patients Are Included' Chunk,
+  #Instead of a Hardcoded Year)
+  filter(as.Date(t_enrollment)<=as.Date(end_date)) |>
   #For patient_ids with more than one encounter block, select one at random
   group_by(patient_id) |>
   slice_sample(n=1) |>
