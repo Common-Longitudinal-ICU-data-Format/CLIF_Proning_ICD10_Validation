@@ -70,8 +70,7 @@ setwd(project_location)
 ```{r Analysis Parameters}
 ### Hardcoded Analysis Parameters -----------------------------------------------
 
-# Cohort Restriction: Only Include Patients Enrolled in This Calendar Year or Later
-# (ICD-10-PCS Procedural Coding for Proning is Assumed More Complete/Reliable From This Point On)
+# Only include enrollments from this year on (ICD-10-PCS proning coding assumed reliable from here)
 cohort_year_cutoff <- 2023
 
 # ICD-10-PCS Codes for Prone-Positioning Procedures, by Duration
@@ -104,18 +103,15 @@ ventilation_code_map <- c(
 
 ventilation_pattern <- paste0("^(", paste(ventilation_codes, collapse = "|"), ")")
 
-# Small-Cell Suppression Threshold - Applied to Every Raw Count Written to path_out_*/path_out_*_plot
-# (This Study's Outputs Are Pooled Across Sites, So Small Cells Are a Re-Identification Risk)
+# Small-cell suppression threshold (results pooled across sites)
 small_cell_threshold <- 10
 
-# Masks a Count for Display/Export: 0 Is Left As-Is (Not a Privacy Risk, Just an Empty Cell), Any
-# Nonzero Count Below the Threshold Becomes "<10", Everything Else Is Shown As-Is
+# Mask counts below threshold as "<10" for display/export; 0 left as-is
 mask_small_n <- function(x, threshold = small_cell_threshold) {
   ifelse(x > 0 & x < threshold, paste0("<", threshold), as.character(x))
 }
 
-# Caps a Count at the Threshold for Plotting (Bar Height / Fill Intensity) So a Suppressed Cell's
-# Exact Magnitude Cannot Be Read Off the Plot Either - Pair With mask_small_n() for the Text Label
+# Cap counts at threshold for plotting (pairs with mask_small_n() for the label)
 cap_small_n <- function(x, threshold = small_cell_threshold) {
   ifelse(x > 0 & x < threshold, threshold, x)
 }
@@ -141,12 +137,14 @@ path_out_vent_cf           <- paste0(icd_output_dir, '/', site, '_vent_cf.csv')
 path_out_tableone_cont     <- paste0(icd_output_dir, '/', site, '_tableone_cont.csv')
 path_out_tableone_cat      <- paste0(icd_output_dir, '/', site, '_tableone_cat.csv')
 path_out_proning_quarter   <- paste0(icd_output_dir, '/', site, '_proning_quarter.csv')
+path_out_vent_quarter      <- paste0(icd_output_dir, '/', site, '_vent_quarter.csv')
 path_out_icd_only_summary  <- paste0(icd_output_dir, '/', site, '_icd_only_summary.csv')
 
 ### Plot Output Paths (PNG) --------------------------------------------------------
 path_out_proned_cf_plot        <- paste0(icd_output_dir, '/', site, '_proned_cf.png')
 path_out_vent_cf_plot          <- paste0(icd_output_dir, '/', site, '_vent_cf.png')
 path_out_proning_quarter_plot  <- paste0(icd_output_dir, '/', site, '_proning_quarter.png')
+path_out_vent_quarter_plot     <- paste0(icd_output_dir, '/', site, '_vent_quarter.png')
 ```
 
 
@@ -330,11 +328,8 @@ prone_analytic_df <- prone_analytic_df |>
   mutate(female=fifelse(tolower(sex_category)=='female', 1, 0))
 ```
 
-#Derive Covariates Needed for Table 1 That Are Not Persisted in prone_analytic_data.parquet
-#Same Logic as Notebooks 01/02/06 (each independently re-derives these from prone_analytic_data since none of them write them back to disk)
-#NOTE: We Intentionally Do NOT Re-Derive 'study_period'/'period_sarscov2' Here - Since This Cohort is Already Filtered to year(t_enrollment)>=cohort_year_cutoff,
-#Every Row Falls in the 'Post-COVID' Period (Study Month >=51 i.e. March 2022 Onward) in Notebooks 01/02/06's Period Definition,
-#So Those Columns Would Be Constant/Non-Informative For This Table 1 and Are Left Out of 'to_tab'/'factors_tab' Below
+#TableOne covariates not persisted in prone_analytic_data.parquet - re-derived here (same logic as notebooks 01/02/06)
+#study_period/period_sarscov2 omitted - constant post-COVID given cohort_year_cutoff, so not informative
 ```{r Derive Table 1 Covariates (year, admit_to_enrolled, ett_to_enrolled, severe_ards)}
 prone_analytic_df <- prone_analytic_df |>
   #Calendar Year of Enrollment (Same Logic as Notebook 01's 'Define Study Months/Quarters' Chunk)
@@ -347,15 +342,14 @@ prone_analytic_df <- prone_analytic_df |>
 ```
 
 ```{r Load Cohort Hospitalization IDs}
-#Get list of Hospitalization IDs; some admissions (defined as patient_id+encounter_block, can span multiple hospitalization_ids [i.e. transferred between site hospitals])
+#hospitalization_id list - encounter_block can span multiple hospitalization_ids (transfers between site hospitals)
 
 load(path_cohort_hosp_ids)
 
 cohort_hospitalization_ids <- cohort_hospitalization_ids |>
   mutate(hospitalization_id = as.character(hospitalization_id))
 
-# QC: A Duplicate hospitalization_id Here Would Fan Out in the proning_icd/ventilation_icd Joins
-# Below, Risking One Patient's ICD Billing Codes Getting Misattributed to Another
+# QC: duplicate hospitalization_id would fan out the proning_icd/ventilation_icd joins below
 dup_hospitalization_ids <- cohort_hospitalization_ids |>
   count(hospitalization_id) |>
   filter(n > 1)
@@ -385,6 +379,21 @@ proning_counts_proc <- open_dataset(path_patient_procedures) |>
   count(procedure_code, procedure_name, sort = TRUE)
 ```
 
+```{r Raw ventilation code counts}
+# Same as proning counts above, for ventilation codes - sitewide, not cohort-restricted
+ventilation_counts_proc <- open_dataset(path_patient_procedures) |>
+  collect() |>
+  filter(
+    toupper(procedure_code_format) %in% c("ICD10PCS", "ICD-10-PCS"),
+    grepl(ventilation_pattern, procedure_code, ignore.case = TRUE)
+  ) |>
+  mutate(
+    procedure_code = toupper(procedure_code),
+    procedure_name = ventilation_code_map[procedure_code]
+  ) |>
+  count(procedure_code, procedure_name, sort = TRUE)
+```
+
 ```{r Raw proning code counts check diagnosis table}
 # optional counts by code and name
 proning_counts_dx <- open_dataset(path_hospital_diagnosis) |>
@@ -401,9 +410,7 @@ proning_counts_dx <- open_dataset(path_hospital_diagnosis) |>
 
 
 ```{r See which table is bigger}
-# QC: If Neither Raw Table Has Any Matching Proning Code at All, earliest_procedure_billed_dttm
-# Below Would Resolve to NA, Which Would Silently Filter the Entire Cohort to Zero Rows Downstream
-# With No Explanation. Fail Fast Here Instead.
+# QC: fail fast if no proning codes found anywhere - else the cohort silently drops to 0 rows downstream
 if (nrow(proning_counts_proc) == 0 && nrow(proning_counts_dx) == 0) {
   stop(
     "No ICD-10-PCS proning codes (", paste(proning_codes, collapse = ", "), ") found in either ",
@@ -412,16 +419,13 @@ if (nrow(proning_counts_proc) == 0 && nrow(proning_counts_dx) == 0) {
   )
 }
 
-# Tie-Break Rule: If Both Tables Have the Same Number of Matching Rows, Prefer clif_patient_procedures
+# Tie-break: prefer clif_patient_procedures
 larger_proning_table <- dplyr::case_when(
   nrow(proning_counts_dx) > nrow(proning_counts_proc) ~ "clif_hospital_diagnosis",
   TRUE ~ "clif_patient_procedures"
 )
 
-# QC: All Downstream Code (Earliest-Billing-Date, proning_icd, ventilation_icd) Assumes the
-# clif_patient_procedures Schema (procedure_code_format/procedure_code/procedure_billed_dttm).
-# clif_hospital_diagnosis Does Not Share This Schema (It Only Has diagnosis_code), So Fail Fast
-# Here With a Clear Message Instead of Letting It Crash Several Chunks Downstream.
+# QC: downstream code assumes the clif_patient_procedures schema; fail fast if clif_hospital_diagnosis won
 if (larger_proning_table != "clif_patient_procedures") {
   stop(
     "larger_proning_table resolved to '", larger_proning_table, "' at site '", site, "'. ",
@@ -431,45 +435,155 @@ if (larger_proning_table != "clif_patient_procedures") {
   )
 }
 
-# Path to Whichever Raw Table Was Selected Above (Reused for All Subsequent ICD-Code Extraction)
+# Path to the selected raw table (reused downstream)
 path_larger_proning_table <- paste0(tables_location, "/", larger_proning_table, ".parquet")
 ```
 
 
 
 ```{r Find Earliest Billed Proning Procedure Date}
-# earliest documented instance by code and name
-
-earliest_procedure_billed_dttm <- open_dataset(path_larger_proning_table) |>
+# Earliest proning ICD code billed sitewide (all hospitalizations, not just this cohort) - marks
+# when this site started using these codes. Gates cohort eligibility below (full dttm precision;
+# truncated to Date only for the exported summary CSV).
+earliest_procedure_billed_dttm_sitewide <- open_dataset(path_larger_proning_table) |>
   collect() |>
   filter(
     toupper(procedure_code_format) %in% c("ICD10PCS", "ICD-10-PCS"),
     grepl(proning_pattern, procedure_code, ignore.case = TRUE)
   ) |>
   summarise(
-    earliest_procedure_billed_dttm = min(procedure_billed_dttm, na.rm = TRUE)
+    earliest_procedure_billed_dttm_sitewide = min(procedure_billed_dttm, na.rm = TRUE)
   ) |>
-  pull(earliest_procedure_billed_dttm) |>
+  pull(earliest_procedure_billed_dttm_sitewide) |>
   with_tz(tzone = site_time_zone)
 ```
 
+```{r Find Earliest Billed Ventilation Procedure Date}
+# Same as above, for ventilation codes - QC comparison only, not used for filtering
+earliest_ventilation_billed_dttm_sitewide <- open_dataset(path_larger_proning_table) |>
+  collect() |>
+  filter(
+    toupper(procedure_code_format) %in% c("ICD10PCS", "ICD-10-PCS"),
+    grepl(ventilation_pattern, procedure_code, ignore.case = TRUE)
+  ) |>
+  summarise(
+    earliest_ventilation_billed_dttm_sitewide = min(procedure_billed_dttm, na.rm = TRUE)
+  ) |>
+  pull(earliest_ventilation_billed_dttm_sitewide) |>
+  with_tz(tzone = site_time_zone)
+```
 
-```{r Save Proning Table Summary}
-# Prepare a data frame with the table name and earliest procedure
+```{r Build Proning Table Summary - Pre-Billing-Filter Fields}
+# QC summary - aggregate counts/dates only, safe to export (no PHI). Written to disk in the next
+# chunk once post-filter counts are also available.
 proning_summary <- data.frame(
-  proning_table = larger_proning_table,
-  earliest_procedure_billed_dttm = earliest_procedure_billed_dttm
+  site                                          = site,
+  proning_table                                 = larger_proning_table,
+  # Sitewide go-live date - drives the cohort filter below (full dttm); Date-truncated for export
+  earliest_procedure_billed_date_sitewide        = as.Date(earliest_procedure_billed_dttm_sitewide),
+  # Same, for ventilation codes - QC comparison only
+  earliest_ventilation_billed_date_sitewide      = as.Date(earliest_ventilation_billed_dttm_sitewide),
+  # Cohort size BEFORE the billing-date filter below; compare to the post-filter count for the delta
+  n_cohort_hospitalizations_pre_billing_filter   = n_distinct(cohort_hospitalization_ids$hospitalization_id),
+  # Raw proning code row count, sitewide - not cohort- or date-restricted (adoption/volume check)
+  n_raw_proning_code_rows_sitewide               = sum(proning_counts_proc$n),
+  # Same, ventilation codes
+  n_raw_ventilation_code_rows_sitewide            = sum(ventilation_counts_proc$n)
 )
-write_csv(proning_summary, path_out_summary)
+# NOTE: *_in_cohort fields are computed AFTER the billing-date filter below, against the final
+# analytic cohort, not this pre-filter snapshot - see next chunk.
 ```
 
 
 ```{r Filter Dataset Only to After The First Instance of Billing}
+# Exact dttm filter using the sitewide go-live value (not the Date-truncated summary column)
 prone_analytic_df <- prone_analytic_df |>
-  filter(t_enrollment>=earliest_procedure_billed_dttm)
+  filter(t_enrollment>=earliest_procedure_billed_dttm_sitewide)
 
 cohort_hospitalization_ids <- cohort_hospitalization_ids |>
   semi_join(prone_analytic_df, by = c('patient_id', 'encounter_block'))
+
+# hospitalization_id count AFTER the billing-date filter - compare to the pre-filter count above
+# NOTE: won't match TableOne's N - this is hospitalization-level, while TableOne counts at the
+# patient_id x encounter_block grain (encounter_block can span multiple hospitalization_ids for
+# linked/transferred encounters). n_cohort_patient_encounters_post_billing_filter below is the
+# apples-to-apples count at TableOne's grain.
+proning_summary$n_cohort_hospitalizations_post_billing_filter <- n_distinct(cohort_hospitalization_ids$hospitalization_id)
+
+# Patient/encounter-level count (patient_id x encounter_block) - matches TableOne's final N
+proning_summary$n_cohort_patient_encounters_post_billing_filter <- nrow(prone_analytic_df)
+
+# Below: "in cohort" QC values computed against the FINAL post-filter cohort (same hospitalizations
+# used in proning_icd/ventilation_icd/joined_df downstream), not the broader pre-filter snapshot.
+
+# Earliest proning ICD code billed among hospitalizations in the final cohort
+earliest_procedure_billed_dttm_in_cohort <- open_dataset(path_larger_proning_table) |>
+  mutate(hospitalization_id = as.character(hospitalization_id)) |>
+  dplyr::semi_join(cohort_hospitalization_ids, by = "hospitalization_id") |>
+  collect() |>
+  filter(
+    toupper(procedure_code_format) %in% c("ICD10PCS", "ICD-10-PCS"),
+    grepl(proning_pattern, procedure_code, ignore.case = TRUE)
+  ) |>
+  summarise(
+    earliest_procedure_billed_dttm_in_cohort = min(procedure_billed_dttm, na.rm = TRUE)
+  ) |>
+  pull(earliest_procedure_billed_dttm_in_cohort) |>
+  with_tz(tzone = site_time_zone)
+
+proning_summary$earliest_procedure_billed_date_in_cohort <- as.Date(earliest_procedure_billed_dttm_in_cohort)
+
+# Earliest ventilation ICD code billed among hospitalizations in the final cohort
+earliest_ventilation_billed_dttm_in_cohort <- open_dataset(path_larger_proning_table) |>
+  mutate(hospitalization_id = as.character(hospitalization_id)) |>
+  dplyr::semi_join(cohort_hospitalization_ids, by = "hospitalization_id") |>
+  collect() |>
+  filter(
+    toupper(procedure_code_format) %in% c("ICD10PCS", "ICD-10-PCS"),
+    grepl(ventilation_pattern, procedure_code, ignore.case = TRUE)
+  ) |>
+  summarise(
+    earliest_ventilation_billed_dttm_in_cohort = min(procedure_billed_dttm, na.rm = TRUE)
+  ) |>
+  pull(earliest_ventilation_billed_dttm_in_cohort) |>
+  with_tz(tzone = site_time_zone)
+
+proning_summary$earliest_ventilation_billed_date_in_cohort <- as.Date(earliest_ventilation_billed_dttm_in_cohort)
+
+# Raw Proning/Ventilation Code Row Counts, Restricted to Hospitalizations in the Final Cohort
+proning_counts_proc_in_cohort <- open_dataset(path_patient_procedures) |>
+  mutate(hospitalization_id = as.character(hospitalization_id)) |>
+  dplyr::semi_join(cohort_hospitalization_ids, by = "hospitalization_id") |>
+  collect() |>
+  filter(
+    toupper(procedure_code_format) %in% c("ICD10PCS", "ICD-10-PCS"),
+    grepl(proning_pattern, procedure_code, ignore.case = TRUE)
+  ) |>
+  mutate(
+    procedure_code = toupper(procedure_code),
+    procedure_name = proning_code_map[procedure_code]
+  ) |>
+  count(procedure_code, procedure_name, sort = TRUE)
+
+proning_summary$n_raw_proning_code_rows_in_cohort <- sum(proning_counts_proc_in_cohort$n)
+
+ventilation_counts_proc_in_cohort <- open_dataset(path_patient_procedures) |>
+  mutate(hospitalization_id = as.character(hospitalization_id)) |>
+  dplyr::semi_join(cohort_hospitalization_ids, by = "hospitalization_id") |>
+  collect() |>
+  filter(
+    toupper(procedure_code_format) %in% c("ICD10PCS", "ICD-10-PCS"),
+    grepl(ventilation_pattern, procedure_code, ignore.case = TRUE)
+  ) |>
+  mutate(
+    procedure_code = toupper(procedure_code),
+    procedure_name = ventilation_code_map[procedure_code]
+  ) |>
+  count(procedure_code, procedure_name, sort = TRUE)
+
+proning_summary$n_raw_ventilation_code_rows_in_cohort <- sum(ventilation_counts_proc_in_cohort$n)
+
+write_csv(proning_summary, path_out_summary)
 ```
 
 
@@ -542,8 +656,8 @@ joined_df <- dplyr::left_join(
   by = c("patient_id", "encounter_block")
 )
 
-# QC: proning_icd/ventilation_icd Are Grouped to One Row per patient_id x encounter_block, So These
-# left_joins Should Not Change Row Count. A Mismatch Here Would Indicate Unexpected Row Duplication.
+# QC: joins should be 1:1 (proning_icd/ventilation_icd are one row per patient_id x encounter_block);
+# a row-count mismatch indicates unexpected duplication
 if (nrow(joined_df) != nrow(prone_analytic_df)) {
   warning(
     "joined_df has ", nrow(joined_df), " rows but prone_analytic_df has ", nrow(prone_analytic_df),
@@ -556,10 +670,10 @@ if (nrow(joined_df) != nrow(prone_analytic_df)) {
 
 ```{r Save Proning and Ventilation Code Count Tables}
 proning_code_counts <- joined_df %>%
-  #Total Number of Hospitals
+  #n hospitals
   mutate(
     N_hospitals = length(unique(joined_df$hospital_id)),
-    #N Hospitals with Proning ICD
+    #n hospitals w/ proning ICD
     n_hospitals_proneICD = length(unique(joined_df$hospital_id[!is.na(joined_df$proning_lt8h) | !is.na(joined_df$proning_8_24h) | !is.na(joined_df$proning_gt24h)]))
   ) |>
   group_by(proning_lt8h, proning_8_24h, proning_gt24h) %>%
@@ -569,9 +683,7 @@ proning_code_counts <- joined_df %>%
     n_hospitals_with_prone_icd=median(n_hospitals_proneICD, na.rm=T),
     median_pt_prone_duration = median(median_pt_prone_duration, na.rm = TRUE),
     .groups = "drop"
-  ) |>
-  # Mask Small Cells (n<10) Before Export - 0 Stays 0
-  mutate(count = mask_small_n(count))
+  )
 
 
 write_csv(proning_code_counts, path_out_proning_counts)
@@ -583,9 +695,7 @@ vent_code_counts <- joined_df %>%
     count = n(),
     median_vent_duration_hours = median(vent_duration_hours, na.rm = TRUE),
     .groups = "drop"
-  ) |>
-  # Mask Small Cells (n<10) Before Export - 0 Stays 0
-  mutate(count = mask_small_n(count))
+  )
 
 write_csv(vent_code_counts, path_out_vent_counts)
 ```
@@ -613,8 +723,7 @@ confusion <- joined_df %>%
     FN = sum(any_proning_icd == 0 & proned == 1, na.rm = TRUE)
   )
 
-# QC: A Zero Denominator Here Means No Truly-Proned (or No Truly-Not-Proned) Patients in the Filtered
-# Cohort, Which Would Silently Produce NaN Rather Than a Meaningful Sensitivity/Specificity
+# QC: zero denominator -> NaN sens/spec instead of a crash; warn so it's not silent
 if ((confusion$TP + confusion$FN) == 0) {
   warning("sensitivity is NaN at site '", site, "': no flowsheet-proned (proned==1) patients in the filtered cohort.")
 }
@@ -622,9 +731,7 @@ if ((confusion$TN + confusion$FP) == 0) {
   warning("specificity is NaN at site '", site, "': no flowsheet-not-proned (proned==0) patients in the filtered cohort.")
 }
 
-# Sensitivity/Specificity With Wilson 95% CIs (More Robust Than a Normal-Approximation CI When Cell
-# Counts Are Small). The Raw TP/TN/FP/FN Cell Counts Above Stay In-Memory Only - Only the Resulting
-# Rate + CI (Written to Disk Below) Are Persisted, Since Individual Cells Can Be Very Small Counts.
+# Wilson 95% CIs (more robust than normal-approx for small cells). Raw TP/TN/FP/FN included, no masking
 sens_ci <- binom::binom.confint(confusion$TP, confusion$TP + confusion$FN, methods = "wilson")
 spec_ci <- binom::binom.confint(confusion$TN, confusion$TN + confusion$FP, methods = "wilson")
 
@@ -632,7 +739,11 @@ proning_validity_metrics <- tibble(
   metric   = c("sensitivity", "specificity"),
   estimate = c(sens_ci$mean, spec_ci$mean),
   ci_lower = c(sens_ci$lower, spec_ci$lower),
-  ci_upper = c(sens_ci$upper, spec_ci$upper)
+  ci_upper = c(sens_ci$upper, spec_ci$upper),
+  TP = confusion$TP,
+  TN = confusion$TN,
+  FP = confusion$FP,
+  FN = confusion$FN
 )
 
 proning_validity_metrics
@@ -649,21 +760,11 @@ confusion_df_proning <- joined_df %>%
            any_proning_icd = c(0, 1),
            fill = list(Count = 0))
 
-# Only the Derived Sensitivity/Specificity + CI (Computed Above) Are Written to Disk - Not the Raw
-# Cell Counts, Which Can Be Very Small. write_csv(confusion_df_proning, ...) Intentionally Removed.
 write_csv(proning_validity_metrics, path_out_proned_cf)
 
-# Mask Small Cells (n<10): Cap the Fill Intensity so Color Cannot Reveal the Exact Value, Label
-# Shows "<10" - 0 Is Left As-Is Since It Is Not a Small-Cell Privacy Risk, Just an Empty Cell
-confusion_df_proning <- confusion_df_proning |>
-  mutate(
-    Count_label  = mask_small_n(Count),
-    Count_capped = cap_small_n(Count)
-  )
-
-plot_a <- ggplot(confusion_df_proning, aes(x = any_proning_icd, y = proned, fill = Count_capped)) +
+plot_a <- ggplot(confusion_df_proning, aes(x = any_proning_icd, y = proned, fill = Count)) +
   geom_tile(color = "white") +
-  geom_text(aes(label = Count_label), color = "blue", size = 6) +
+  geom_text(aes(label = Count), color = "blue", size = 6) +
   scale_fill_gradient(low = "lightblue", high = "darkblue") +
   scale_x_continuous(breaks = c(0, 1), labels = c("0", "1")) +
   scale_y_continuous(breaks = c(0, 1), labels = c("0", "1")) +
@@ -692,10 +793,8 @@ confusion_df_vent <- joined_df %>%
            any_ventilation_icd = c(0, 1),
            fill = list(Count = 0))
 
-# Ventilation: any_ventilation_flowsheet Is Hardcoded to 1 for Everyone, So TN/FP Are Always 0 -
-# Specificity Has No Denominator and Is Recorded as NA. Sensitivity (ICD-Capture Rate) Is Still
-# Well-Defined and Gets a Wilson 95% CI, Same as the Proning Metrics Above; Raw Cell Counts Are Not
-# Written to Disk.
+# any_ventilation_flowsheet is hardcoded to 1 for everyone -> TN/FP always 0, specificity recorded
+# as NA. Sensitivity (ICD-capture rate) still gets a Wilson 95% CI, same as proning above.
 vent_confusion <- joined_df %>%
   summarise(
     TP = sum(any_ventilation_icd == 1 & any_ventilation_flowsheet == 1, na.rm = TRUE),
@@ -709,21 +808,17 @@ vent_validity_metrics <- tibble(
   metric   = c("sensitivity", "specificity"),
   estimate = c(vent_sens_ci$mean, NA_real_),
   ci_lower = c(vent_sens_ci$lower, NA_real_),
-  ci_upper = c(vent_sens_ci$upper, NA_real_)
+  ci_upper = c(vent_sens_ci$upper, NA_real_),
+  TP = vent_confusion$TP,
+  TN = vent_confusion$TN,
+  FP = vent_confusion$FP,
+  FN = vent_confusion$FN
 )
 write_csv(vent_validity_metrics, path_out_vent_cf)
 
-# Mask Small Cells (n<10): Cap the Fill Intensity so Color Cannot Reveal the Exact Value, Label
-# Shows "<10" - 0 Is Left As-Is Since It Is Not a Small-Cell Privacy Risk, Just an Empty Cell
-confusion_df_vent <- confusion_df_vent |>
-  mutate(
-    Count_label  = mask_small_n(Count),
-    Count_capped = cap_small_n(Count)
-  )
-
-plot_b <- ggplot(confusion_df_vent, aes(x = any_ventilation_icd, y = any_ventilation_flowsheet, fill = Count_capped)) +
+plot_b <- ggplot(confusion_df_vent, aes(x = any_ventilation_icd, y = any_ventilation_flowsheet, fill = Count)) +
   geom_tile(color = "white") +
-  geom_text(aes(label = Count_label), color = "white", size = 6) +
+  geom_text(aes(label = Count), color = "white", size = 6) +
   scale_fill_gradient(low = "lightblue", high = "darkblue") +
   scale_x_continuous(breaks = c(0, 1), labels = c("0", "1")) +
   scale_y_continuous(breaks = c(0, 1), labels = c("0", "1")) +
@@ -743,12 +838,13 @@ ggsave(path_out_vent_cf_plot, plot = plot_b, width = 6, height = 6)
 
 
 ```{r Create and Save Table One}
+# Lowercase category values so case variants (e.g. "White"/"white") collapse into one TableOne level
 joined_df <- joined_df |>
   mutate(
-    race_category = case_when(
-      tolower(race_category) %in% c("other", "unknown") ~ "Other/Unknown",
-      TRUE ~ race_category
-    )
+    race_category = tolower(race_category),
+    ethnicity_category = tolower(ethnicity_category),
+    sex_category = tolower(sex_category),
+    first_proseva_mode = tolower(first_proseva_mode)
   )
 
 # Define variables for TableOne
@@ -810,10 +906,7 @@ table_list <- tab_decomp(tableone_cohort)
 table_list$continuous <- table_list$continuous |> mutate(strata=fcase(strata=='0', 'not_proned', strata=='1', 'proned', strata=='Overall', 'Overall'))
 table_list$categorical <- table_list$categorical |> mutate(strata=fcase(strata=='0', 'not_proned', strata=='1', 'proned', strata=='Overall', 'Overall'))
 
-# Small-Cell Suppression: tableone's Per-Level, Per-Stratum Breakdown ('freq'/'percent'/'cum.percent')
-# Is the Same Small-Cell Risk as Any Other Count Table (e.g., a Rare race_category Level Within the
-# proned=1 Stratum). 'percent' and 'cum.percent' Are Suppressed Whenever Their Row's 'freq' Is <10,
-# Since Either Can Itself Reveal the Raw Count; 'freq' Is Then Masked to "<10" (0 Left As-Is).
+# Small-cell suppression: mask freq<10 as "<10"; blank percent/cum.percent too (could reveal the count)
 table_list$categorical <- table_list$categorical |>
   mutate(
     percent = ifelse(freq > 0 & freq < small_cell_threshold, NA_real_, percent),
@@ -849,11 +942,10 @@ proning_quarter <- joined_df |>
     values_to = "count"
   )
 
-# No Small-Cell Masking Here - Raw Counts Kept As-Is Per Request (Both in the CSV and the Plot Below)
+# No masking - raw counts (CSV and plot)
 write_csv(proning_quarter, path_out_proning_quarter)
 
-# Case-Insensitive Label Match (tolower) So "any_proning_icd"/"proned" Resolve Correctly
-# Regardless of How proning_type Was Cased Upstream
+# Case-insensitive label match
 proning_quarter <- proning_quarter |>
   mutate(
     proning_type_label = case_when(
@@ -863,8 +955,15 @@ proning_quarter <- proning_quarter |>
     )
   )
 
-# Grouped Bar Chart - Year-Quarter on the x-Axis, Bars Grouped Side-by-Side by proning_type,
-# Raw Count on the y-Axis (and as the Bar-Top Text Label)
+# Force integer y-axis breaks (counts are whole numbers)
+integer_breaks <- function(n = 5) {
+  function(x) unique(floor(pretty(seq(min(x), max(x), length.out = n))))
+}
+
+# n patients for the plot title
+n_patients_quarter_plot <- n_distinct(joined_df$patient_id)
+
+# Grouped bar chart - counts by quarter x proning type
 plot_c <- ggplot(proning_quarter, aes(x = year_quarter, y = count, fill = proning_type_label)) +
   geom_col(position = "dodge") +
   geom_text(
@@ -874,8 +973,9 @@ plot_c <- ggplot(proning_quarter, aes(x = year_quarter, y = count, fill = pronin
     size = 3
   ) +
   scale_fill_manual(values = c("ICD Proning" = "steelblue", "Flowsheet Proning" = "darkorange")) +
+  scale_y_continuous(breaks = integer_breaks()) +
   labs(
-    title = "Proning Counts per Quarter",
+    title = paste0("Proning Counts per Quarter (N = ", n_patients_quarter_plot, " patients)"),
     x = "Year-Quarter",
     y = "Number of Patients",
     fill = "Proning Type"
@@ -884,6 +984,67 @@ plot_c <- ggplot(proning_quarter, aes(x = year_quarter, y = count, fill = pronin
   theme(axis.text.x = element_text(angle = 45, hjust = 1))
 plot_c
 ggsave(path_out_proning_quarter_plot, plot = plot_c, width = 10, height = 6)
+
+
+```
+
+```{r Summarize and Plot Ventilation Counts per Quarter}
+# Same as proning quarter chunk above, for ventilation codes
+vent_quarter <- joined_df |>
+  mutate(
+    year = year(final_admission_dttm),
+    qtr = quarter(final_admission_dttm),
+    year_quarter = paste0(year, "-Q", qtr)
+  ) |>
+  group_by(year_quarter) |>
+  summarise(
+    any_ventilation_icd = sum(any_ventilation_icd, na.rm = TRUE),
+    any_ventilation_flowsheet = sum(any_ventilation_flowsheet, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  pivot_longer(
+    cols = c(any_ventilation_icd, any_ventilation_flowsheet),
+    names_to = "ventilation_type",
+    values_to = "count"
+  )
+
+# No masking - raw counts
+write_csv(vent_quarter, path_out_vent_quarter)
+
+# Case-insensitive label match
+vent_quarter <- vent_quarter |>
+  mutate(
+    ventilation_type_label = case_when(
+      tolower(ventilation_type) == "any_ventilation_icd" ~ "ICD Ventilation",
+      tolower(ventilation_type) == "any_ventilation_flowsheet" ~ "Flowsheet Ventilation",
+      TRUE ~ ventilation_type
+    )
+  )
+
+# n patients for the plot title
+n_patients_vent_quarter_plot <- n_distinct(joined_df$patient_id)
+
+# Grouped bar chart - counts by quarter x ventilation type (integer_breaks() defined above)
+plot_d <- ggplot(vent_quarter, aes(x = year_quarter, y = count, fill = ventilation_type_label)) +
+  geom_col(position = "dodge") +
+  geom_text(
+    aes(label = count),
+    position = position_dodge(width = 0.9),
+    vjust = -0.3,
+    size = 3
+  ) +
+  scale_fill_manual(values = c("ICD Ventilation" = "steelblue", "Flowsheet Ventilation" = "darkorange")) +
+  scale_y_continuous(breaks = integer_breaks()) +
+  labs(
+    title = paste0("Ventilation Counts per Quarter (N = ", n_patients_vent_quarter_plot, " patients)"),
+    x = "Year-Quarter",
+    y = "Number of Patients",
+    fill = "Ventilation Type"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+plot_d
+ggsave(path_out_vent_quarter_plot, plot = plot_d, width = 10, height = 6)
 
 
 ```
@@ -961,18 +1122,6 @@ icd_only_summary <- icd_only_prone_qc_table %>%
     pct_short_prone = mean(proning_lt8h == 1, na.rm = TRUE),
     pct_medium_prone = mean(proning_8_24h == 1, na.rm = TRUE),
     pct_long_prone = mean(proning_gt24h == 1, na.rm = TRUE)
-  )
-
-# Small-Cell Suppression: When the Base n Is <10, a Precise Median/Percentage Can Itself Reveal (or
-# Closely Bound) the Underlying Raw Values (e.g., 33% of a Suppressed Cell Implies n=3) - So Every
-# Stat Derived From n_icd_only Is Suppressed Alongside the Count, Not Just the Count Column.
-icd_only_summary <- icd_only_summary |>
-  mutate(
-    across(
-      c(median_vent_hours, median_icd_to_clif_diff_hrs, pct_short_prone, pct_medium_prone, pct_long_prone),
-      ~ ifelse(n_icd_only > 0 & n_icd_only < small_cell_threshold, NA_real_, .x)
-    ),
-    n_icd_only = mask_small_n(n_icd_only)
   )
 
 # CSV Export Disabled Per Request
