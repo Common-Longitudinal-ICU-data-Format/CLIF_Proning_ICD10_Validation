@@ -8,8 +8,7 @@ output: html_document
 #BEFORE RUNNING UPDATE CONFIG_TEMPLATE to config.yaml
 #Load the Required CLIF Tables (or if using ARROW/parquet refer to table in situ on storage drive)
 ```{r setup, include=FALSE}
-packages <- c("duckdb", 
-              "lubridate", 
+packages <- c("lubridate", 
               "tidyverse", 
               "dplyr",
               "table1", 

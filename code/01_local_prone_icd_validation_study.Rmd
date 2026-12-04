@@ -133,6 +133,8 @@ path_out_summary           <- paste0(icd_output_dir, '/', site, '_summary.csv')
 path_out_proning_counts    <- paste0(icd_output_dir, '/', site, '_proning_code_counts.csv')
 path_out_vent_counts       <- paste0(icd_output_dir, '/', site, '_vent_code_counts.csv')
 path_out_proned_cf         <- paste0(icd_output_dir, '/', site, '_proned_cf.csv')
+path_out_proned_cf_23_24   <- paste0(icd_output_dir, '/', site, '_proned_cf_23_24.csv')
+path_out_proned_cf_25      <- paste0(icd_output_dir, '/', site, '_proned_cf_25.csv')
 path_out_vent_cf           <- paste0(icd_output_dir, '/', site, '_vent_cf.csv')
 path_out_tableone_cont     <- paste0(icd_output_dir, '/', site, '_tableone_cont.csv')
 path_out_tableone_cat      <- paste0(icd_output_dir, '/', site, '_tableone_cat.csv')
@@ -498,7 +500,7 @@ proning_summary <- data.frame(
 ```{r Filter Dataset Only to After The First Instance of Billing}
 # Exact dttm filter using the sitewide go-live value (not the Date-truncated summary column)
 prone_analytic_df <- prone_analytic_df |>
-  filter(t_enrollment>=earliest_procedure_billed_dttm_sitewide)
+  filter(t_enrollment>='2023-10-01') #t_enrollment is already timezone aware
 
 cohort_hospitalization_ids <- cohort_hospitalization_ids |>
   semi_join(prone_analytic_df, by = c('patient_id', 'encounter_block'))
@@ -780,7 +782,115 @@ plot_a
 ggsave(path_out_proned_cf_plot, plot = plot_a, width = 6, height = 6)
 ```
 
+```{r Compute Proning Sensitivity and Specificity - Stratified by Year}
+# create confusion table Stratified by Year
+confusion_23_24 <- joined_df %>%
+  filter(year(t_enrollment) %in% c(2023, 2024)) |>
+  summarise(
+    TP = sum(any_proning_icd == 1 & proned == 1, na.rm = TRUE),
+    TN = sum(any_proning_icd == 0 & proned == 0, na.rm = TRUE),
+    FP = sum(any_proning_icd == 1 & proned == 0, na.rm = TRUE),
+    FN = sum(any_proning_icd == 0 & proned == 1, na.rm = TRUE)
+  )
 
+# create confusion table Stratified by Year
+confusion_25 <- joined_df %>%
+  filter(year(t_enrollment) %in% c(2025)) |>
+  summarise(
+    TP = sum(any_proning_icd == 1 & proned == 1, na.rm = TRUE),
+    TN = sum(any_proning_icd == 0 & proned == 0, na.rm = TRUE),
+    FP = sum(any_proning_icd == 1 & proned == 0, na.rm = TRUE),
+    FN = sum(any_proning_icd == 0 & proned == 1, na.rm = TRUE)
+  )
+
+# QC: zero denominator -> NaN sens/spec instead of a crash; warn so it's not silent
+if ((confusion_23_24$TP + confusion_23_24$FN) == 0) {
+  warning("sensitivity is NaN at site '", site, "': no flowsheet-proned (proned==1) patients in the filtered cohort.")
+}
+if ((confusion_23_24$TN + confusion_23_24$FP) == 0) {
+  warning("specificity is NaN at site '", site, "': no flowsheet-not-proned (proned==0) patients in the filtered cohort.")
+}
+
+# Wilson 95% CIs (more robust than normal-approx for small cells). Raw TP/TN/FP/FN included, no masking
+sens_ci <- binom::binom.confint(confusion_23_24$TP, confusion_23_24$TP + confusion_23_24$FN, methods = "wilson")
+spec_ci <- binom::binom.confint(confusion_23_24$TN, confusion_23_24$TN + confusion_23_24$FP, methods = "wilson")
+
+proning_validity_metrics_23_24 <- tibble(
+  metric   = c("sensitivity", "specificity"),
+  estimate = c(sens_ci$mean, spec_ci$mean),
+  ci_lower = c(sens_ci$lower, spec_ci$lower),
+  ci_upper = c(sens_ci$upper, spec_ci$upper),
+  TP = confusion_23_24$TP,
+  TN = confusion_23_24$TN,
+  FP = confusion_23_24$FP,
+  FN = confusion_23_24$FN
+)
+
+proning_validity_metrics_23_24
+
+#Repeat for 2025
+if ((confusion_25$TP + confusion_25$FN) == 0) {
+  warning("sensitivity is NaN at site '", site, "': no flowsheet-proned (proned==1) patients in the filtered cohort.")
+}
+if ((confusion_25$TN + confusion_25$FP) == 0) {
+  warning("specificity is NaN at site '", site, "': no flowsheet-not-proned (proned==0) patients in the filtered cohort.")
+}
+
+# Wilson 95% CIs (more robust than normal-approx for small cells). Raw TP/TN/FP/FN included, no masking
+sens_ci <- binom::binom.confint(confusion_25$TP, confusion_25$TP + confusion_25$FN, methods = "wilson")
+spec_ci <- binom::binom.confint(confusion_25$TN, confusion_25$TN + confusion_25$FP, methods = "wilson")
+
+proning_validity_metrics_25 <- tibble(
+  metric   = c("sensitivity", "specificity"),
+  estimate = c(sens_ci$mean, spec_ci$mean),
+  ci_lower = c(sens_ci$lower, spec_ci$lower),
+  ci_upper = c(sens_ci$upper, spec_ci$upper),
+  TP = confusion_25$TP,
+  TN = confusion_25$TN,
+  FP = confusion_25$FP,
+  FN = confusion_25$FN
+)
+
+proning_validity_metrics_25
+
+```
+
+```{r Save Proning Validity Metrics and Plot Confusion Matrix - Stratified by Year}
+confusion_df_proning_23_24 <- joined_df %>%
+  filter(year(t_enrollment) %in% c(2023, 2024)) |>
+  count(proned, any_proning_icd) %>%
+  rename(Count = n) %>%
+  complete(proned = c(0, 1),
+           any_proning_icd = c(0, 1),
+           fill = list(Count = 0))
+
+confusion_df_proning_25 <- joined_df %>%
+  filter(year(t_enrollment) %in% c(2025)) |>
+  count(proned, any_proning_icd) %>%
+  rename(Count = n) %>%
+  complete(proned = c(0, 1),
+           any_proning_icd = c(0, 1),
+           fill = list(Count = 0))
+
+write_csv(proning_validity_metrics, path_out_proned_cf)
+
+plot_a <- ggplot(confusion_df_proning, aes(x = any_proning_icd, y = proned, fill = Count)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = Count), color = "blue", size = 6) +
+  scale_fill_gradient(low = "lightblue", high = "darkblue") +
+  scale_x_continuous(breaks = c(0, 1), labels = c("0", "1")) +
+  scale_y_continuous(breaks = c(0, 1), labels = c("0", "1")) +
+  labs(
+    title = "Proning Confusion Matrix",
+    x = "any_proning_icd_fill",
+    y = "proned flowsheet",
+    fill = "Count"
+  ) +
+  coord_fixed() +
+  theme_minimal(base_size = 10)
+plot_a
+ggsave(path_out_proned_cf_plot, plot = plot_a, width = 6, height = 6)
+```
 
 ```{r Save Ventilation Validity Metrics and Plot Confusion Matrix}
 # create confusion matrix table
@@ -844,7 +954,8 @@ joined_df <- joined_df |>
     race_category = tolower(race_category),
     ethnicity_category = tolower(ethnicity_category),
     sex_category = tolower(sex_category),
-    first_proseva_mode = tolower(first_proseva_mode)
+    first_proseva_mode = tolower(first_proseva_mode),
+    non_white=fifelse(race_category!='white', 1L, 0L, 0L)
   )
 
 # Define variables for TableOne
@@ -854,6 +965,7 @@ to_tab <- c(
   'sex_category',
   'race_category',
   'ethnicity_category',
+  'nonwhite',
   'bmi',
   'hospital_id',
   'year',
