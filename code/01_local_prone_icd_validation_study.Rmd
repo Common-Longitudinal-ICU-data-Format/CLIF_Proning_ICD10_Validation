@@ -144,6 +144,8 @@ path_out_icd_only_summary  <- paste0(icd_output_dir, '/', site, '_icd_only_summa
 
 ### Plot Output Paths (PNG) --------------------------------------------------------
 path_out_proned_cf_plot        <- paste0(icd_output_dir, '/', site, '_proned_cf.png')
+path_out_proned_cf_plot_23_24  <- paste0(icd_output_dir, '/', site, '_proned_cf_23_24.png')
+path_out_proned_cf_plot_25     <- paste0(icd_output_dir, '/', site, '_proned_cf_25.png')
 path_out_vent_cf_plot          <- paste0(icd_output_dir, '/', site, '_vent_cf.png')
 path_out_proning_quarter_plot  <- paste0(icd_output_dir, '/', site, '_proning_quarter.png')
 path_out_vent_quarter_plot     <- paste0(icd_output_dir, '/', site, '_vent_quarter.png')
@@ -872,9 +874,10 @@ confusion_df_proning_25 <- joined_df %>%
            any_proning_icd = c(0, 1),
            fill = list(Count = 0))
 
-write_csv(proning_validity_metrics, path_out_proned_cf)
+write_csv(proning_validity_metrics_23_24, path_out_proned_cf_23_24)
+write_csv(proning_validity_metrics_25, path_out_proned_cf_25)
 
-plot_a <- ggplot(confusion_df_proning, aes(x = any_proning_icd, y = proned, fill = Count)) +
+plot_23_24 <- ggplot(confusion_df_proning_23_24, aes(x = any_proning_icd, y = proned, fill = Count)) +
   geom_tile(color = "white") +
   geom_text(aes(label = Count), color = "blue", size = 6) +
   scale_fill_gradient(low = "lightblue", high = "darkblue") +
@@ -888,8 +891,25 @@ plot_a <- ggplot(confusion_df_proning, aes(x = any_proning_icd, y = proned, fill
   ) +
   coord_fixed() +
   theme_minimal(base_size = 10)
-plot_a
-ggsave(path_out_proned_cf_plot, plot = plot_a, width = 6, height = 6)
+plot_23_24
+ggsave(path_out_proned_cf_plot_23_24, plot = plot_23_24, width = 6, height = 6)
+
+plot_25 <- ggplot(confusion_df_proning_25, aes(x = any_proning_icd, y = proned, fill = Count)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = Count), color = "blue", size = 6) +
+  scale_fill_gradient(low = "lightblue", high = "darkblue") +
+  scale_x_continuous(breaks = c(0, 1), labels = c("0", "1")) +
+  scale_y_continuous(breaks = c(0, 1), labels = c("0", "1")) +
+  labs(
+    title = "Proning Confusion Matrix",
+    x = "any_proning_icd_fill",
+    y = "proned flowsheet",
+    fill = "Count"
+  ) +
+  coord_fixed() +
+  theme_minimal(base_size = 10)
+plot_25
+ggsave(path_out_proned_cf_plot_25, plot = plot_25, width = 6, height = 6)
 ```
 
 ```{r Save Ventilation Validity Metrics and Plot Confusion Matrix}
@@ -993,6 +1013,7 @@ factors_tab <- c(
   'sex_category',
   'race_category',
   'ethnicity_category',
+  'nonwhite',
   'hospital_id',
   'year',
   'or_before_enrollment',
