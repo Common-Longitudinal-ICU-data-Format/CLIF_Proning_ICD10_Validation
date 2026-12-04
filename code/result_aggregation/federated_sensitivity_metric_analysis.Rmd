@@ -1,0 +1,225 @@
+---
+title: "federated_sensitivity_metric_analysis"
+author: "Chad H Hochberg"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+#SETUP for federated analysis of sensitivity/specificity
+#project_location should be the folder where your 'box_results_all' resides with local site data
+
+```{r Project Location and Sites}
+project_location <- '/Users/chadhochberg/Library/CloudStorage/OneDrive-JohnsHopkins/Research Projects/CLIF/CLIF_Projects/ProneProjects/ProningICD'
+
+#Which Sites Participated
+sites <- c('hopkins', 'nu', 'ohsu', 'penn', 'rush', 'ucmc', 'umn', 'michigan', 'ucsf')
+
+if (!dir.exists(paste0(project_location, "/tables"))) {
+  dir.create(paste0(project_location, "/tables"))
+}
+if (!dir.exists(paste0(project_location, "/graphs"))) {
+  dir.create(paste0(project_location, "/graphs"))
+}
+```
+
+```{r Install Needed Libraries}
+#Install Following Libraries For this Project
+packages_to_install =
+  c("tidyverse",
+    "lme4")
+
+#Can Load For Each Individual RMarkdown
+packages_to_load =
+  c(
+    "tidyverse",
+    "lme4")
+options(dplyr.summarise.inform = FALSE)
+
+fn_install_if_mi = function(p) {
+  if (!requireNamespace(p, quietly = TRUE)) {
+    try(install.packages(p, dependencies = TRUE), silent = TRUE)
+  }
+}
+
+fn_load_quiet = function(p) {
+  suppressPackageStartupMessages(library(p, character.only = TRUE))
+}
+
+invisible(lapply(packages_to_install, fn_install_if_mi))
+invisible(lapply(packages_to_load,   fn_load_quiet))
+options(dplyr.summarise.inform = FALSE)
+rm(packages_to_install, packages_to_load, fn_install_if_mi, fn_load_quiet); gc()
+
+#Use Dplyr functions as default
+filter <- dplyr::filter
+mutate <- dplyr::mutate
+select <- dplyr::select
+arrange <- dplyr::arrange
+group_by <- dplyr::group_by
+summarise <- dplyr::summarise
+lead <- dplyr::lead
+lag <- dplyr::lag
+coalesce <- dplyr::coalesce
+n <- dplyr::n
+```
+
+```{r Load in Needed Tables}
+#List of tables without site name to expext
+tables <- c(
+  "_proned_cf.csv",
+  "_proned_cf_23_24.csv",
+  "_proned_cf_25.csv"
+)
+
+# Combine sites and tables to create full table names
+site_tables <- as.vector(outer(sites, tables, paste, sep = ""))
+
+#######
+## Open Tables for CSV and RDS}
+#######
+# Create an empty list to store data frames
+site_table_data <- list()
+
+# Loop through each site and each table name
+for (site in sites) {
+  # Construct the directory path for the current site
+  site_directory <- file.path(paste0(project_location,'/box_results_all/',site,'/icd_revision_results_UPLOAD/'))  
+
+  for (table_name in tables) {
+    # Construct the full file path for the CSV
+    file_path <- file.path(site_directory, paste0(site, table_name))
+    
+    # Check if the file exists before reading
+    if (file.exists(file_path)) {
+      # Use a combined key of site and table name to store the data frame in the list
+      site_table_data[[paste(site,table_name, sep="")]] <- data.table::fread(file_path)
+    } else {
+      message(paste("File not found:", file_path))
+    }
+  }
+}
+```
+
+```{r Function to Extract Specific Tables}
+combine_lists <- function(data_list, table_name) {
+  # Create a placeholder for combined data
+  combined_table <- do.call(rbind, lapply(names(data_list), function(name) {
+    x <- data_list[[name]]  # Access the list element by name
+    if (!is.null(x[[table_name]])) {
+      # Extract the data frame
+      df <- x[[table_name]]
+      
+      # Extract the site name from the list name
+      site_name <- strsplit(name, "_")[[1]][1]  # Get the part before the underscore
+      
+      # Create a new column for the site
+      df$site <- site_name
+      
+      return(df)
+    } else {
+      return(NULL)
+    }
+  }))
+  
+  return(combined_table)
+}
+
+# Function to extract and collate specified tables from the site_table_data list
+#This Will Only Work with Tables with the Same Number of Columns
+collate_tables <- function(table_suffix) {
+  # Extract only data frames that match the pattern "[SITE]_table_suffix"
+  table_list <- lapply(sites, function(site) {
+    # Construct the key to extract the correct data frame
+    table_name <- paste(site, table_suffix, sep = "")
+    
+    if (table_name %in% names(site_table_data)) {
+      # Add the 'site' column and return the modified data frame
+      df <- site_table_data[[table_name]]
+      df$site <- site
+      return(df)
+    } else {
+      message(paste("Table not found for site:", site))
+      return(NULL)  # Return NULL if the table isn't found
+    }
+  })
+  
+  # Filter out NULL elements (sites that didn't have the table)
+  table_list <- Filter(Negate(is.null), table_list)
+  
+  # Combine all data frames into one using rbind
+  combined_table <- data.table::rbindlist(table_list, fill = TRUE)
+  
+  return(combined_table)
+}
+
+```
+
+```{r Create Sensitivity and Specificity Datasets - One Row per Health System}
+proned_cf <- collate_tables('_proned_cf.csv')
+proned_cf_23_24 <- collate_tables('_proned_cf_23_24.csv')
+proned_cf_25 <- collate_tables('_proned_cf_25.csv')
+```
+```{r Run Aggregate Pooled Logistic Regression for Sensitivity}
+#Intercept Only Models with a Random Effects Term for Site
+#Fit to Aggreate Data from 2x2 Tables
+
+sensitivity_models <- list() #Empty List for Models
+sensitivity_summary <- list()
+#####Sensitivity
+##This is to estimate the probabilit of being a true positive amongst all positives (i.e. sensitivity)
+years <- c("", "_23_24", "_25")
+for (y in years) {
+  data_to_load <- paste0('proned_cf', y)
+  year_label <- dplyr::case_when(
+    y == "" ~ "All",
+    y == "_23_24" ~ "2023_2024",
+    y == "_25" ~ "2025"
+  )
+
+  # Identify the data frame, load it, add year label, and filter to sensitivity
+  df <- get(data_to_load, envir = .GlobalEnv) |>
+    dplyr::mutate(year = year_label,
+                  row_n = rowSums(dplyr::pick(TP, TN, FP, FN), na.rm = TRUE)) |>
+    dplyr::filter(metric == "sensitivity") 
+  
+  #Run the Aggregate Model
+  aggregate_fit <- 
+    glmer(cbind(TP, FN) ~ 1 + (1 | site), #Intercept Only Model with a Site Random Effect; Uses Aggregate Counts of TP/FN
+        data = df, family = binomial(link = "logit"))
+  
+  sensitivity_models[[year_label]] <- aggregate_fit
+  
+  #Summary Data
+  #Extract Fixed Effects Estimate
+  logit_est <- fixef(aggregate_fit)[1]
+  logit_ci  <- confint(aggregate_fit, parm = "beta_", method = "profile") #Profile CI used given small number of sites
+
+  #Transform from Logit to Probability Scale
+  pooled_sensitivity <- plogis(logit_est)
+  sensitivity_ci <- plogis(logit_ci)
+  
+  #ICC Calculation
+  var_site <- as.data.frame(lme4::VarCorr(aggregate_fit))$vcov[1]
+  icc_latent <- var_site / (var_site + (pi^2 / 3))
+  icc_latent
+  
+  #Sensitivity Table
+  table <- data.frame(
+    year = year_label,
+    n_patients = sum(df$row_n),
+    n_sites = nrow(df),
+    pooled_sensitivity = round(pooled_sensitivity, 3),
+    lower_ci_bound = round(sensitivity_ci[1], 3),
+    upper_ci_bound = round(sensitivity_ci[2], 3),
+    icc = round(icc_latent, 3)
+  )
+  
+  sensitivity_summary[[year_label]] <- table
+}
+
+sensitivity_table <- do.call(rbind, sensitivity_summary)
+rownames(sensitivity_table_base) <- NULL
+
+write_csv(sensitivity_table, paste0(project_location, '/tables/sensitivity_table.csv'))
+```
+
