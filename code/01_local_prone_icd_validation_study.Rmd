@@ -73,6 +73,16 @@ setwd(project_location)
 # Only include enrollments from this year on (ICD-10-PCS proning coding assumed reliable from here)
 cohort_year_cutoff <- 2023
 
+# Full year-quarter range for the study window (first billed proning code through
+# end_date) - fills in quarters with zero patients so every site's quarterly export/
+# plot covers the same bins instead of silently omitting empty quarters. Update
+# alongside cohort_year_cutoff/end_date if the study window changes.
+all_year_quarters <- c(
+  "2023-Q3", "2023-Q4",
+  "2024-Q1", "2024-Q2", "2024-Q3", "2024-Q4",
+  "2025-Q1", "2025-Q2", "2025-Q3", "2025-Q4"
+)
+
 # ICD-10-PCS Codes for Prone-Positioning Procedures, by Duration
 proning_codes <- c(
   "5A09B5K",
@@ -1069,6 +1079,9 @@ proning_quarter <- joined_df |>
     proned = sum(proned, na.rm = TRUE),
     .groups = "drop"
   ) |>
+  # Fill in any quarter with zero patients (all_year_quarters, defined above) so
+  # every site's export covers the same bins instead of omitting empty quarters
+  complete(year_quarter = all_year_quarters, fill = list(any_proning_icd = 0, proned = 0)) |>
   pivot_longer(
     cols = c(any_proning_icd, proned),
     names_to = "proning_type",
@@ -1135,6 +1148,9 @@ vent_quarter <- joined_df |>
     any_ventilation_flowsheet = sum(any_ventilation_flowsheet, na.rm = TRUE),
     .groups = "drop"
   ) |>
+  # Fill in any quarter with zero patients (all_year_quarters, defined above) so
+  # every site's export covers the same bins instead of omitting empty quarters
+  complete(year_quarter = all_year_quarters, fill = list(any_ventilation_icd = 0, any_ventilation_flowsheet = 0)) |>
   pivot_longer(
     cols = c(any_ventilation_icd, any_ventilation_flowsheet),
     names_to = "ventilation_type",
