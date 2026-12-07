@@ -37,3 +37,15 @@ project_tables/
 code_review/
 claude.md
 
+# Python virtual environment
+.venv/
+venv/
+env/
+ENV/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+*.egg-info/
+build/
+dist/
+
