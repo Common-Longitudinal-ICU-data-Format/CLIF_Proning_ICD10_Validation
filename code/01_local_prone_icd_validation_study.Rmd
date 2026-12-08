@@ -32,7 +32,8 @@ packages <- c("lubridate",
               "sandwich", #Cluster Robust Standard Errors
               "lmtest",  #Allows Calculation of Cluster Robust Standard Errors
               "marginaleffects", #Predictions and Average Slopes for Average Marginal Effects
-              "binom") #Wilson 95% CIs for Sensitivity/Specificity
+              "binom", #Wilson 95% CIs for Sensitivity/Specificity
+              "patchwork") #Stacking ggplots (e.g. quarterly estimate + N panels)
 
 install_if_missing <- function(package) {
   if (!require(package, character.only = TRUE)) {
@@ -145,7 +146,9 @@ path_out_vent_counts       <- paste0(icd_output_dir, '/', site, '_vent_code_coun
 path_out_proned_cf         <- paste0(icd_output_dir, '/', site, '_proned_cf.csv')
 path_out_proned_cf_23_24   <- paste0(icd_output_dir, '/', site, '_proned_cf_23_24.csv')
 path_out_proned_cf_25      <- paste0(icd_output_dir, '/', site, '_proned_cf_25.csv')
+path_out_proned_cf_quarterly <- paste0(icd_output_dir, '/', site, '_proned_cf_quarterly.csv')
 path_out_vent_cf           <- paste0(icd_output_dir, '/', site, '_vent_cf.csv')
+path_out_vent_cf_quarterly <- paste0(icd_output_dir, '/', site, '_vent_cf_quarterly.csv')
 path_out_tableone_cont     <- paste0(icd_output_dir, '/', site, '_tableone_cont.csv')
 path_out_tableone_cat      <- paste0(icd_output_dir, '/', site, '_tableone_cat.csv')
 path_out_proning_quarter   <- paste0(icd_output_dir, '/', site, '_proning_quarter.csv')
@@ -159,6 +162,8 @@ path_out_proned_cf_plot_25     <- paste0(icd_output_dir, '/', site, '_proned_cf_
 path_out_vent_cf_plot          <- paste0(icd_output_dir, '/', site, '_vent_cf.png')
 path_out_proning_quarter_plot  <- paste0(icd_output_dir, '/', site, '_proning_quarter.png')
 path_out_vent_quarter_plot     <- paste0(icd_output_dir, '/', site, '_vent_quarter.png')
+path_out_proned_cf_quarterly_plot <- paste0(icd_output_dir, '/', site, '_proned_cf_quarterly.png')
+path_out_vent_cf_quarterly_plot   <- paste0(icd_output_dir, '/', site, '_vent_cf_quarterly.png')
 ```
 
 
@@ -922,6 +927,89 @@ plot_25
 ggsave(path_out_proned_cf_plot_25, plot = plot_25, width = 6, height = 6)
 ```
 
+```{r Compute and Save Proning Sensitivity and Specificity - Stratified by Quarter}
+# Same confusion-matrix logic as the year-stratified chunks above, grouped by
+# year_quarter instead of era. Quarterly N is small (2 sites), so expect wide
+# CIs and some quarters with 0 positives - this is for eyeballing a trend over
+# time, not for GLMM pooling the way the per-era tables are pooled downstream.
+proning_cf_quarterly <- joined_df %>%
+  mutate(
+    year = year(final_admission_dttm),
+    qtr = quarter(final_admission_dttm),
+    year_quarter = paste0(year, "-Q", qtr)
+  ) |>
+  group_by(year_quarter) |>
+  summarise(
+    TP = sum(any_proning_icd == 1 & proned == 1, na.rm = TRUE),
+    TN = sum(any_proning_icd == 0 & proned == 0, na.rm = TRUE),
+    FP = sum(any_proning_icd == 1 & proned == 0, na.rm = TRUE),
+    FN = sum(any_proning_icd == 0 & proned == 1, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  # Fill in any quarter with zero patients so every site's export covers the
+  # same bins (same all_year_quarters used by the quarterly count chunks below)
+  complete(year_quarter = all_year_quarters, fill = list(TP = 0, TN = 0, FP = 0, FN = 0))
+
+# Wilson 95% CIs, vectorized across quarters. Raw TP/TN/FP/FN included, no masking
+sens_ci_quarterly <- binom::binom.confint(
+  proning_cf_quarterly$TP, proning_cf_quarterly$TP + proning_cf_quarterly$FN, methods = "wilson"
+)
+spec_ci_quarterly <- binom::binom.confint(
+  proning_cf_quarterly$TN, proning_cf_quarterly$TN + proning_cf_quarterly$FP, methods = "wilson"
+)
+
+proning_validity_metrics_quarterly <- bind_rows(
+  tibble(
+    year_quarter = proning_cf_quarterly$year_quarter, metric = "sensitivity",
+    estimate = sens_ci_quarterly$mean, ci_lower = sens_ci_quarterly$lower, ci_upper = sens_ci_quarterly$upper,
+    TP = proning_cf_quarterly$TP, TN = proning_cf_quarterly$TN, FP = proning_cf_quarterly$FP, FN = proning_cf_quarterly$FN
+  ),
+  tibble(
+    year_quarter = proning_cf_quarterly$year_quarter, metric = "specificity",
+    estimate = spec_ci_quarterly$mean, ci_lower = spec_ci_quarterly$lower, ci_upper = spec_ci_quarterly$upper,
+    TP = proning_cf_quarterly$TP, TN = proning_cf_quarterly$TN, FP = proning_cf_quarterly$FP, FN = proning_cf_quarterly$FN
+  )
+)
+
+write_csv(proning_validity_metrics_quarterly, path_out_proned_cf_quarterly)
+proning_validity_metrics_quarterly
+```
+
+```{r Plot Proning Sensitivity and Specificity - Stratified by Quarter}
+# top: point estimate only, no CI whiskers - some quarters have no eligible
+# estimate (e.g. 0/0 denominator), which shows up as a gap rather than a
+# fabricated value. bottom: total N per quarter (TP+TN+FP+FN), so a gap
+# above a zero (or near-zero) N bar is explained rather than left a mystery.
+# Both factored on all_year_quarters so empty quarters stay on the x-axis
+# in the correct order, even if every bar there is 0.
+proning_cf_quarterly_n <- proning_cf_quarterly |>
+  mutate(
+    year_quarter = factor(year_quarter, levels = all_year_quarters),
+    n_total = TP + TN + FP + FN
+  )
+
+plot_proned_cf_quarterly_top <- proning_validity_metrics_quarterly |>
+  mutate(year_quarter = factor(year_quarter, levels = all_year_quarters)) |>
+  ggplot(aes(x = year_quarter, y = estimate, color = metric)) +
+  geom_point(position = position_dodge(width = 0.4), size = 2) +
+  scale_y_continuous(limits = c(0, 1), labels = scales::percent) +
+  labs(title = "Proning sensitivity and specificity by quarter", x = NULL, y = "Estimate", color = "Metric") +
+  theme_minimal(base_size = 12) +
+  theme(axis.text.x = element_blank())
+
+plot_proned_cf_quarterly_bottom <- ggplot(proning_cf_quarterly_n, aes(x = year_quarter, y = n_total)) +
+  geom_col(fill = "grey60") +
+  geom_text(aes(label = n_total), vjust = -0.3, size = 3) +
+  labs(x = "Year-Quarter", y = "Total N") +
+  theme_minimal(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+plot_proned_cf_quarterly <- plot_proned_cf_quarterly_top / plot_proned_cf_quarterly_bottom +
+  plot_layout(heights = c(2.2, 1))
+plot_proned_cf_quarterly
+ggsave(path_out_proned_cf_quarterly_plot, plot = plot_proned_cf_quarterly, width = 10, height = 7)
+```
+
 ```{r Save Ventilation Validity Metrics and Plot Confusion Matrix}
 # create confusion matrix table
 
@@ -973,6 +1061,84 @@ plot_b <- ggplot(confusion_df_vent, aes(x = any_ventilation_icd, y = any_ventila
 plot_b
 ggsave(path_out_vent_cf_plot, plot = plot_b, width = 6, height = 6)
 
+```
+
+```{r Compute and Save Ventilation Sensitivity - Stratified by Quarter}
+# Same confusion-matrix logic as the ventilation chunk above, grouped by
+# year_quarter instead of all years combined. any_ventilation_flowsheet is
+# hardcoded to 1 for everyone, so TN/FP are always 0 and specificity stays
+# NA for every quarter (not computed, same as the all-years vent_validity_metrics
+# above) - only sensitivity is meaningful here.
+vent_cf_quarterly <- joined_df %>%
+  mutate(
+    year = year(final_admission_dttm),
+    qtr = quarter(final_admission_dttm),
+    year_quarter = paste0(year, "-Q", qtr)
+  ) |>
+  group_by(year_quarter) |>
+  summarise(
+    TP = sum(any_ventilation_icd == 1 & any_ventilation_flowsheet == 1, na.rm = TRUE),
+    TN = sum(any_ventilation_icd == 0 & any_ventilation_flowsheet == 0, na.rm = TRUE),
+    FP = sum(any_ventilation_icd == 1 & any_ventilation_flowsheet == 0, na.rm = TRUE),
+    FN = sum(any_ventilation_icd == 0 & any_ventilation_flowsheet == 1, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  # Fill in any quarter with zero patients so every site's export covers the
+  # same bins (same all_year_quarters used by the quarterly count chunks below)
+  complete(year_quarter = all_year_quarters, fill = list(TP = 0, TN = 0, FP = 0, FN = 0))
+
+vent_sens_ci_quarterly <- binom::binom.confint(
+  vent_cf_quarterly$TP, vent_cf_quarterly$TP + vent_cf_quarterly$FN, methods = "wilson"
+)
+
+vent_validity_metrics_quarterly <- bind_rows(
+  tibble(
+    year_quarter = vent_cf_quarterly$year_quarter, metric = "sensitivity",
+    estimate = vent_sens_ci_quarterly$mean, ci_lower = vent_sens_ci_quarterly$lower, ci_upper = vent_sens_ci_quarterly$upper,
+    TP = vent_cf_quarterly$TP, TN = vent_cf_quarterly$TN, FP = vent_cf_quarterly$FP, FN = vent_cf_quarterly$FN
+  ),
+  tibble(
+    year_quarter = vent_cf_quarterly$year_quarter, metric = "specificity",
+    estimate = NA_real_, ci_lower = NA_real_, ci_upper = NA_real_,
+    TP = vent_cf_quarterly$TP, TN = vent_cf_quarterly$TN, FP = vent_cf_quarterly$FP, FN = vent_cf_quarterly$FN
+  )
+)
+
+write_csv(vent_validity_metrics_quarterly, path_out_vent_cf_quarterly)
+vent_validity_metrics_quarterly
+```
+
+```{r Plot Ventilation Sensitivity - Stratified by Quarter}
+# top: point estimate only, no CI whiskers - some quarters have no eligible
+# estimate. bottom: total N per quarter (TP+TN+FP+FN), same pairing as the
+# proning plot above. Sensitivity only - specificity is NA, see above.
+vent_cf_quarterly_n <- vent_cf_quarterly |>
+  mutate(
+    year_quarter = factor(year_quarter, levels = all_year_quarters),
+    n_total = TP + TN + FP + FN
+  )
+
+plot_vent_cf_quarterly_top <- vent_validity_metrics_quarterly |>
+  filter(metric == "sensitivity") |>
+  mutate(year_quarter = factor(year_quarter, levels = all_year_quarters)) |>
+  ggplot(aes(x = year_quarter, y = estimate)) +
+  geom_point(size = 2, color = "steelblue") +
+  scale_y_continuous(limits = c(0, 1), labels = scales::percent) +
+  labs(title = "Ventilation sensitivity by quarter", x = NULL, y = "Sensitivity") +
+  theme_minimal(base_size = 12) +
+  theme(axis.text.x = element_blank())
+
+plot_vent_cf_quarterly_bottom <- ggplot(vent_cf_quarterly_n, aes(x = year_quarter, y = n_total)) +
+  geom_col(fill = "grey60") +
+  geom_text(aes(label = n_total), vjust = -0.3, size = 3) +
+  labs(x = "Year-Quarter", y = "Total N") +
+  theme_minimal(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+plot_vent_cf_quarterly <- plot_vent_cf_quarterly_top / plot_vent_cf_quarterly_bottom +
+  plot_layout(heights = c(2.2, 1))
+plot_vent_cf_quarterly
+ggsave(path_out_vent_cf_quarterly_plot, plot = plot_vent_cf_quarterly, width = 10, height = 7)
 ```
 
 
