@@ -6,20 +6,13 @@ output: html_document
 ---
 
 #SETUP for federated analysis of sensitivity/specificity
-#project_location should be the folder where your 'box_results_all' resides with local site data
+#result_folder should hold the combined "*_all_sites.csv" outputs (the same folder
+#code/result_aggregation/proning_icd.ipynb reads from) - both this script's input
+#confusion-matrix CSVs and its own output tables/graphs live under it.
 
 ```{r Project Location and Sites}
-project_location <- '/Users/chadhochberg/Library/CloudStorage/OneDrive-JohnsHopkins/Research Projects/CLIF/CLIF_Projects/ProneProjects/ProningICD'
-
-#Which Sites Participated
-sites <- c('hopkins', 'nu', 'ohsu', 'penn', 'rush', 'ucmc', 'umn', 'michigan', 'ucsf')
-
-if (!dir.exists(paste0(project_location, "/tables"))) {
-  dir.create(paste0(project_location, "/tables"))
-}
-if (!dir.exists(paste0(project_location, "/graphs"))) {
-  dir.create(paste0(project_location, "/graphs"))
-}
+#Update your path here
+result_folder <- 'box_result_all'
 ```
 
 ```{r Install Needed Libraries}
@@ -64,100 +57,21 @@ n <- dplyr::n
 ```
 
 ```{r Load in Needed Tables}
-#List of tables without site name to expext
-tables <- c(
-  "_proned_cf.csv",
-  "_proned_cf_23_24.csv",
-  "_proned_cf_25.csv"
-)
+# Each of these is already combined across sites (one row per site per metric,
+# with a "_site_name" column) - no per-site looping/collation needed. Rename
+# "_site_name" to "site" since that's the column name the model below expects.
+path_proned_cf       <- paste0(result_folder, "/proned_cf_all_sites.csv")
+path_proned_cf_23_24 <- paste0(result_folder, "/proned_cf_23_24_all_sites.csv")
+path_proned_cf_25    <- paste0(result_folder, "/proned_cf_25_all_sites.csv")
 
-# Combine sites and tables to create full table names
-site_tables <- as.vector(outer(sites, tables, paste, sep = ""))
-
-#######
-## Open Tables for CSV and RDS}
-#######
-# Create an empty list to store data frames
-site_table_data <- list()
-
-# Loop through each site and each table name
-for (site in sites) {
-  # Construct the directory path for the current site
-  site_directory <- file.path(paste0(project_location,'/box_results_all/',site,'/icd_revision_results_UPLOAD/'))  
-
-  for (table_name in tables) {
-    # Construct the full file path for the CSV
-    file_path <- file.path(site_directory, paste0(site, table_name))
-    
-    # Check if the file exists before reading
-    if (file.exists(file_path)) {
-      # Use a combined key of site and table name to store the data frame in the list
-      site_table_data[[paste(site,table_name, sep="")]] <- data.table::fread(file_path)
-    } else {
-      message(paste("File not found:", file_path))
-    }
-  }
-}
-```
-
-```{r Function to Extract Specific Tables}
-combine_lists <- function(data_list, table_name) {
-  # Create a placeholder for combined data
-  combined_table <- do.call(rbind, lapply(names(data_list), function(name) {
-    x <- data_list[[name]]  # Access the list element by name
-    if (!is.null(x[[table_name]])) {
-      # Extract the data frame
-      df <- x[[table_name]]
-      
-      # Extract the site name from the list name
-      site_name <- strsplit(name, "_")[[1]][1]  # Get the part before the underscore
-      
-      # Create a new column for the site
-      df$site <- site_name
-      
-      return(df)
-    } else {
-      return(NULL)
-    }
-  }))
-  
-  return(combined_table)
+read_combined <- function(path) {
+  data.table::fread(path) |>
+    dplyr::rename(site = `_site_name`)
 }
 
-# Function to extract and collate specified tables from the site_table_data list
-#This Will Only Work with Tables with the Same Number of Columns
-collate_tables <- function(table_suffix) {
-  # Extract only data frames that match the pattern "[SITE]_table_suffix"
-  table_list <- lapply(sites, function(site) {
-    # Construct the key to extract the correct data frame
-    table_name <- paste(site, table_suffix, sep = "")
-    
-    if (table_name %in% names(site_table_data)) {
-      # Add the 'site' column and return the modified data frame
-      df <- site_table_data[[table_name]]
-      df$site <- site
-      return(df)
-    } else {
-      message(paste("Table not found for site:", site))
-      return(NULL)  # Return NULL if the table isn't found
-    }
-  })
-  
-  # Filter out NULL elements (sites that didn't have the table)
-  table_list <- Filter(Negate(is.null), table_list)
-  
-  # Combine all data frames into one using rbind
-  combined_table <- data.table::rbindlist(table_list, fill = TRUE)
-  
-  return(combined_table)
-}
-
-```
-
-```{r Create Sensitivity and Specificity Datasets - One Row per Health System}
-proned_cf <- collate_tables('_proned_cf.csv')
-proned_cf_23_24 <- collate_tables('_proned_cf_23_24.csv')
-proned_cf_25 <- collate_tables('_proned_cf_25.csv')
+proned_cf       <- read_combined(path_proned_cf)
+proned_cf_23_24 <- read_combined(path_proned_cf_23_24)
+proned_cf_25    <- read_combined(path_proned_cf_25)
 ```
 ```{r Run Aggregate Pooled Logistic Regression for Sensitivity}
 #Intercept Only Models with a Random Effects Term for Site
@@ -218,8 +132,8 @@ for (y in years) {
 }
 
 sensitivity_table <- do.call(rbind, sensitivity_summary)
-rownames(sensitivity_table_base) <- NULL
+rownames(sensitivity_table) <- NULL
 
-write_csv(sensitivity_table, paste0(project_location, '/tables/sensitivity_table.csv'))
+write_csv(sensitivity_table, paste0(result_folder, '/pooled_sensitivity_table.csv'))
 ```
 
