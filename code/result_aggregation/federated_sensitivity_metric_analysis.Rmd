@@ -134,6 +134,6 @@ for (y in years) {
 sensitivity_table <- do.call(rbind, sensitivity_summary)
 rownames(sensitivity_table) <- NULL
 
-write_csv(sensitivity_table, paste0(result_folder, '/pooled_sensitivity_table.csv'))
+write_csv(sensitivity_table, paste0(result_folder, '/pooled_prone_sensitivity_table.csv'))
 ```
 
