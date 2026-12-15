@@ -14,6 +14,7 @@ initialize_renv.R
 *.RData
 *.parquet
 *.html
+*.pdf
 
 #ignore source CLIF_ files 
 CLIF_*.parquet

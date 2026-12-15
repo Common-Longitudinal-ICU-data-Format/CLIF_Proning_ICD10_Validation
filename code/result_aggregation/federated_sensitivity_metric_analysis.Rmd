@@ -60,9 +60,16 @@ n <- dplyr::n
 # Each of these is already combined across sites (one row per site per metric,
 # with a "_site_name" column) - no per-site looping/collation needed. Rename
 # "_site_name" to "site" since that's the column name the model below expects.
+
+# Sites to drop from the 2025 table only (no 2025 data at all, so they'd otherwise
+# contribute a degenerate/empty row to the 2025 model). Case-insensitive. Still
+# included in proned_cf and proned_cf_23_24.
+EXCLUDED_SITES_25 <- c('ucmc', 'ohsu', 'rush')
+
 path_proned_cf       <- paste0(result_folder, "/proned_cf_all_sites.csv")
 path_proned_cf_23_24 <- paste0(result_folder, "/proned_cf_23_24_all_sites.csv")
 path_proned_cf_25    <- paste0(result_folder, "/proned_cf_25_all_sites.csv")
+path_vent_cf         <- paste0(result_folder, "/vent_cf_all_sites.csv")
 
 read_combined <- function(path) {
   data.table::fread(path) |>
@@ -71,7 +78,9 @@ read_combined <- function(path) {
 
 proned_cf       <- read_combined(path_proned_cf)
 proned_cf_23_24 <- read_combined(path_proned_cf_23_24)
-proned_cf_25    <- read_combined(path_proned_cf_25)
+proned_cf_25    <- read_combined(path_proned_cf_25) |>
+  dplyr::filter(!tolower(site) %in% tolower(EXCLUDED_SITES_25))
+vent_cf         <- read_combined(path_vent_cf)
 ```
 ```{r Run Aggregate Pooled Logistic Regression for Sensitivity}
 #Intercept Only Models with a Random Effects Term for Site
@@ -135,5 +144,44 @@ sensitivity_table <- do.call(rbind, sensitivity_summary)
 rownames(sensitivity_table) <- NULL
 
 write_csv(sensitivity_table, paste0(result_folder, '/pooled_prone_sensitivity_table.csv'))
+```
+
+```{r Run Aggregate Pooled Logistic Regression for Ventilation Sensitivity}
+# Same intercept-only, site-random-effect model as proning sensitivity above, but for
+# ventilation - only one combined file exists for ventilation (no year-era splits like
+# proned_cf_23_24/proned_cf_25), so this fits a single model instead of looping over years.
+vent_df <- vent_cf |>
+  dplyr::mutate(year = "All",
+                row_n = rowSums(dplyr::pick(TP, TN, FP, FN), na.rm = TRUE)) |>
+  dplyr::filter(metric == "sensitivity")
+
+vent_aggregate_fit <-
+  glmer(cbind(TP, FN) ~ 1 + (1 | site), #Intercept Only Model with a Site Random Effect; Uses Aggregate Counts of TP/FN
+      data = vent_df, family = binomial(link = "logit"))
+
+#Extract Fixed Effects Estimate
+vent_logit_est <- fixef(vent_aggregate_fit)[1]
+vent_logit_ci  <- confint(vent_aggregate_fit, parm = "beta_", method = "profile") #Profile CI used given small number of sites
+
+#Transform from Logit to Probability Scale
+vent_pooled_sensitivity <- plogis(vent_logit_est)
+vent_sensitivity_ci <- plogis(vent_logit_ci)
+
+#ICC Calculation
+vent_var_site <- as.data.frame(lme4::VarCorr(vent_aggregate_fit))$vcov[1]
+vent_icc_latent <- vent_var_site / (vent_var_site + (pi^2 / 3))
+
+#Sensitivity Table
+vent_sensitivity_table <- data.frame(
+  year = "All",
+  n_patients = sum(vent_df$row_n),
+  n_sites = nrow(vent_df),
+  pooled_sensitivity = round(vent_pooled_sensitivity, 3),
+  lower_ci_bound = round(vent_sensitivity_ci[1], 3),
+  upper_ci_bound = round(vent_sensitivity_ci[2], 3),
+  icc = round(vent_icc_latent, 3)
+)
+
+write_csv(vent_sensitivity_table, paste0(result_folder, '/pooled_vent_sensitivity_table.csv'))
 ```
 
