@@ -72,6 +72,11 @@ start_date         <- as.POSIXct("2018-01-01", tz = config$site_time_zone)
 end_date           <- as.POSIXct("2025-12-31", tz = config$site_time_zone)
 cohort_year_cutoff <- 2023
 
+# Fixed cutoff applied uniformly across every site (notebook 01's "Filter Dataset Only to After
+# The First Instance of Billing" chunk filters on this same literal date) - NOT each site's own
+# earliest-billed-code date. Keep in sync with notebook 01 manually.
+procedure_cutoff_date <- as.POSIXct("2023-10-01", tz = config$site_time_zone)
+
 proning_codes <- c("5A09B5K", "5A09C5K", "5A09D5K")
 proning_pattern <- paste0("^(", paste(proning_codes, collapse = "|"), ")")
 
@@ -154,23 +159,12 @@ log_blank()
 ```
 
 ```{r Build Filtered (Final Analytic) Cohort - Reproduces Notebook 01 Start to Finish}
-# Same filter sequence as notebook 01: cohort_year_cutoff, then sitewide earliest-billed-date cutoff
+# Same filter sequence as notebook 01: cohort_year_cutoff, then the fixed procedure_cutoff_date
+# (uniform across every site - not each site's own earliest-billed-code date)
 prone_df_filtered <- open_dataset(path_prone_analytic_data) |>
   collect() |>
-  filter(year(t_enrollment) >= cohort_year_cutoff)
-
-earliest_billed_sitewide <- if (larger_proning_table == "clif_patient_procedures") {
-  procs_raw |>
-    filter(toupper(procedure_code_format) %in% c("ICD10PCS", "ICD-10-PCS"),
-           grepl(proning_pattern, procedure_code, ignore.case = TRUE)) |>
-    summarise(x = min(procedure_billed_dttm, na.rm = TRUE)) |> pull(x)
-} else {
-  dx_raw |>
-    filter(grepl(proning_pattern, diagnosis_code, ignore.case = TRUE)) |>
-    summarise(x = min(procedure_billed_dttm, na.rm = TRUE)) |> pull(x)
-}
-
-prone_df_filtered <- prone_df_filtered |> filter(t_enrollment >= earliest_billed_sitewide)
+  filter(year(t_enrollment) >= cohort_year_cutoff) |>
+  filter(t_enrollment >= procedure_cutoff_date)
 
 cohort_hospitalization_ids_filtered <- cohort_hospitalization_ids |>
   semi_join(prone_df_filtered, by = c("patient_id", "encounter_block"))
